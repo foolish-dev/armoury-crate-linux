@@ -32,6 +32,33 @@ It is distilled from the `command-center` directory of
 - **Tray icon**: the ROG eye in `assets/rog.png`. Delete that file to get an
   icon that changes with the power profile and the AC/battery state instead.
 
+## Terminal UI
+
+`tui/` holds the same controls as a terminal app, written in Rust with
+[ratatui](https://ratatui.rs): the eight power profiles, battery limit, keyboard
+and lightbar colour, keyboard brightness and effect, fan curve, Auto Switch and
+Auto Optimize, under a live status header.
+
+```bash
+cargo install --path tui     # installs the `armoury-crate` binary
+armoury-crate
+```
+
+| Key | Action |
+|---|---|
+| `Tab` / `←` `→` | next / previous pane |
+| `↑` `↓` | move within a pane |
+| `Enter` | apply the highlighted entry |
+| `o` | Auto Optimize |
+| `a` | turn z13ctl's autoswitch on or off |
+| `f` | type a fan curve (empty resets to the firmware's) |
+| `r` | refresh, `q` quit |
+
+It talks to `z13ctl` directly and needs neither Python nor a tray. It shares
+the tray app's record of the chosen profile, so the two agree. Its Auto Switch
+is z13ctl's own `autoswitch`, which keeps working after the terminal closes; the
+tray app's Auto Switch is separate and only runs while the tray does.
+
 ## Install
 
 Dependencies (Arch / CachyOS; other distributions carry the same packages under

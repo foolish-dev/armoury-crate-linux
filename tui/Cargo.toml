@@ -1,0 +1,9 @@
+[package]
+name = "armoury-crate"
+version = "0.1.0"
+edition = "2021"
+description = "Terminal UI for the ROG Flow Z13: power profiles, battery limit, fan curve and lighting through z13ctl"
+license = "MIT"
+
+[dependencies]
+ratatui = "0.30.2"
