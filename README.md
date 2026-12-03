@@ -48,15 +48,17 @@ commit `39c614e`.
 ## Install
 
 ```bash
-cargo install --path . --locked
-armoury-crate
+curl -fsSL https://raw.githubusercontent.com/foolish-dev/armoury-crate-linux/main/install.sh | sh
 ```
 
-For a launcher entry with the ROG icon:
+That needs `git` and `cargo`. It builds the app into cargo's bin directory
+(`~/.cargo/bin/armoury-crate`) and adds a launcher entry with the ROG icon.
+Nothing is installed as root; run it again to update. Read
+[install.sh](install.sh) first if you prefer, or do the build by hand from a
+clone:
 
 ```bash
-install -Dm644 armoury-crate.desktop ~/.local/share/applications/armoury-crate.desktop
-install -Dm644 assets/rog.png ~/.local/share/icons/hicolor/512x512/apps/armoury-crate.png
+cargo install --path . --locked
 ```
 
 ## Keys
