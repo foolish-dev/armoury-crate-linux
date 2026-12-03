@@ -1,0 +1,65 @@
+# Armoury Crate for Linux
+
+A system tray app and dashboard for the ASUS ROG Flow Z13 and other AMD Strix
+Halo machines on Linux. It is a small PyQt6 front end to
+[`z13ctl`](https://github.com/dahui/z13ctl): power profiles, TDP, battery charge
+limit, fan curve and keyboard/lightbar colour, plus live temperature, load and
+fan readings. On a machine without `z13ctl` it still runs, monitoring only.
+
+It is distilled from the `command-center` directory of
+[strix-halo-linux-setup](https://github.com/foolish-dev/strix-halo-linux-setup)
+(version 6.10.0) into a repository of its own. It is not an ASUS product.
+
+## What it does
+
+- **Power**: eight profiles from Emergency (10 W) to Maximum (90 W), automatic
+  switching between an AC and a battery profile, and a battery charge limit.
+- **Lighting**: static colours per zone (keyboard, lightbar), brightness, and
+  the rainbow, colour-cycle and breathing effects.
+- **Dashboard**: APU temperature, CPU load, battery state and fan speed, with a
+  fan-curve editor.
+- **Tray icon**: the ROG eye in `assets/rog.png`. Delete that file to get an
+  icon that changes with the power profile and the AC/battery state instead.
+
+## Install
+
+Dependencies (Arch / CachyOS; other distributions carry the same packages under
+their own names):
+
+```bash
+sudo pacman -S python-pyqt6 qt6-svg python-psutil
+```
+
+Then, from a checkout of this repository:
+
+```bash
+./install-tray.sh            # launcher entry + start at login
+sudo ./install-policy.sh     # optional: let z13ctl run through sudo without a password
+```
+
+`install-tray.sh` points the launcher at the checkout, so keep the directory
+where it is. The name shown in the tray and the launcher is read from
+`APP_NAME` in `/etc/strix-halo/tray.conf` and defaults to "Armoury Crate".
+
+## Use
+
+- Left-click the tray icon for the dashboard, right-click for the quick menu.
+- The dashboard closes when it loses focus.
+- `SIGUSR1` makes the running app reload its configuration.
+- `SIGUSR2` opens the dashboard, or closes it if it is open. That is how to put
+  it on the laptop's Armoury Crate key (`XF86Launch1`):
+
+  ```bash
+  pkill -USR2 -f 'src/command_center\.py$'
+  ```
+
+  The `$` matters: without it the pattern also matches the shell that runs the
+  command.
+
+## Troubleshooting
+
+- **No tray icon on GNOME**: install the "AppIndicator and KStatusNotifierItem
+  Support" extension.
+- **Changes do not apply**: check that the `z13ctl` user daemon is running
+  (`systemctl --user status z13ctl.service`). If your account was only just
+  added to the `users` group, log out and back in.
