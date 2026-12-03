@@ -103,6 +103,10 @@ A window rule on the `armoury-crate` class makes it a floating panel.
   the TDP and firmware profile z13ctl reports, so it follows changes made by
   autoswitch or another tool. No profile is marked when the machine is in a
   state none of the eight describes.
+- The accent colour is the primary of Noctalia's `Grogu` palette
+  (`~/.config/noctalia/palettes/Grogu.json`) when that file exists, so on a
+  desktop themed by [grogu](https://github.com/foolish-dev/grogu) the app
+  follows the wallpaper. Without it the accent is crimson.
 - If `z13ctl` does not answer, the header says so and nothing is changed.
 
 ## Licence

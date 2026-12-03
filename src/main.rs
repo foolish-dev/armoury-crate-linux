@@ -5,6 +5,7 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -20,10 +21,42 @@ use ratatui::{
     DefaultTerminal, Frame,
 };
 
-const ACCENT: Color = Color::Rgb(0xe0, 0x4a, 0x5a);
+/// The accent when the desktop has no palette to follow.
+const CRIMSON: Color = Color::Rgb(0xe0, 0x4a, 0x5a);
+
+/// The primary colour of a Noctalia palette file (its dark variant comes first).
+fn parse_primary(json: &str) -> Option<Color> {
+    let rest = &json[json.find("\"mPrimary\"")?..];
+    let hash = rest.find('#')?;
+    let n = u32::from_str_radix(rest.get(hash + 1..hash + 7)?, 16).ok()?;
+    Some(Color::Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
+}
+
+/// The accent: the desktop palette's primary, which grogu rewrites for every
+/// wallpaper, so the app matches the bar. Read once, at startup.
+fn accent() -> Color {
+    static ACCENT: OnceLock<Color> = OnceLock::new();
+    *ACCENT.get_or_init(|| {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".config/noctalia/palettes/Grogu.json"))
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|json| parse_primary(&json))
+            .unwrap_or(CRIMSON)
+    })
+}
+
+/// Behind the highlighted row: the accent, dark enough that swatches and marks
+/// stay readable on it.
+fn selected() -> Color {
+    match accent() {
+        Color::Rgb(r, g, b) => {
+            let dark = |c: u8| (c as u16 * 2 / 5) as u8;
+            Color::Rgb(dark(r), dark(g), dark(b))
+        }
+        other => other,
+    }
+}
 const DIM: Color = Color::DarkGray;
-/// Behind the highlighted row: dark enough that swatches and marks stay readable.
-const SELECTED: Color = Color::Rgb(0x5c, 0x1f, 0x27);
 
 /// (label, name, z13ctl firmware profile, TDP override in watts)
 const PROFILES: [(&str, &str, &str, Option<u32>); 8] = [
@@ -314,8 +347,8 @@ fn rgb(hex: &str) -> Color {
 fn panel(title: &str, focused: bool) -> Block<'static> {
     let (border, name) = if focused {
         (
-            Style::new().fg(ACCENT),
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::new().fg(accent()),
+            Style::new().fg(accent()).add_modifier(Modifier::BOLD),
         )
     } else {
         (Style::new().fg(DIM), Style::new())
@@ -337,7 +370,7 @@ fn keys(pairs: &[(&str, &str)]) -> Line<'static> {
     for (key, label) in pairs {
         spans.push(Span::styled(
             format!(" {key} "),
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::new().fg(accent()).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(format!("{label} "), Style::new().fg(DIM)));
     }
@@ -703,7 +736,7 @@ impl App {
         let mark = |on: bool, text: &str| {
             let item = ListItem::new(format!("{} {text}", if on { "●" } else { " " }));
             if on {
-                item.style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+                item.style(Style::new().fg(accent()).add_modifier(Modifier::BOLD))
             } else {
                 item
             }
@@ -727,7 +760,7 @@ impl App {
             .collect();
         // No foreground here: it would repaint the colour swatches.
         let highlight = if focused {
-            Style::new().bg(SELECTED).add_modifier(Modifier::BOLD)
+            Style::new().bg(selected()).add_modifier(Modifier::BOLD)
         } else {
             Style::new().add_modifier(Modifier::BOLD)
         };
@@ -755,7 +788,7 @@ impl App {
                 Sparkline::default()
                     .data(history[from..].iter().copied())
                     .max(max)
-                    .style(Style::new().fg(ACCENT)),
+                    .style(Style::new().fg(accent())),
                 area,
             );
         };
@@ -781,7 +814,7 @@ impl App {
             LineGauge::default()
                 .ratio(percent as f64 / 100.0)
                 .label(Span::styled(format!(" {percent}%"), bold))
-                .filled_style(Style::new().fg(ACCENT))
+                .filled_style(Style::new().fg(accent()))
                 .unfilled_style(dim),
             top,
         );
@@ -900,7 +933,7 @@ impl App {
                 Sparkline::default()
                     .data(data[from..].iter().copied())
                     .max(100)
-                    .style(Style::new().fg(ACCENT)),
+                    .style(Style::new().fg(accent())),
                 inner,
             );
         }
@@ -951,7 +984,7 @@ impl App {
         } else {
             Line::styled(
                 format!("{staged} staged, marked *."),
-                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+                Style::new().fg(accent()).add_modifier(Modifier::BOLD),
             )
         };
         frame.render_widget(
@@ -994,7 +1027,7 @@ impl App {
 
     fn draw(&mut self, frame: &mut Frame) {
         let dim = Style::new().fg(DIM);
-        let accent = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+        let strong = Style::new().fg(accent()).add_modifier(Modifier::BOLD);
         let [title, cards, tabs, body, message, help] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(4),
@@ -1007,7 +1040,7 @@ impl App {
 
         frame.render_widget(
             Line::from(vec![
-                Span::styled(" ARMOURY CRATE", accent),
+                Span::styled(" ARMOURY CRATE", strong),
                 Span::styled("  ROG Flow Z13", dim),
             ]),
             title,
@@ -1031,7 +1064,7 @@ impl App {
             .style(dim)
             .highlight_style(
                 Style::new()
-                    .bg(ACCENT)
+                    .bg(accent())
                     .fg(Color::Black)
                     .add_modifier(Modifier::BOLD),
             )
@@ -1048,13 +1081,13 @@ impl App {
         let status = if !self.available {
             Line::styled(
                 " z13ctl is not answering: showing nothing, changing nothing",
-                accent,
+                strong,
             )
         } else if self.message.is_empty() {
             Line::raw("")
         } else {
             Line::from(vec![
-                Span::styled(" › ", accent),
+                Span::styled(" › ", strong),
                 Span::raw(self.message.clone()),
             ])
         };
@@ -1196,6 +1229,14 @@ mod tests {
         ] {
             assert!(screen.contains(text), "{text} is not on screen");
         }
+    }
+
+    #[test]
+    fn the_accent_is_the_palette_primary() {
+        let json = r##"{ "dark": { "mError": "#b01624", "mPrimary": "#5dc4e6" }, "light": { "mPrimary": "#000000" } }"##;
+        assert_eq!(parse_primary(json), Some(Color::Rgb(0x5d, 0xc4, 0xe6)));
+        assert_eq!(parse_primary("{}"), None);
+        assert_eq!(parse_primary(r##"{"mPrimary": "#zz"}"##), None);
     }
 
     #[test]
