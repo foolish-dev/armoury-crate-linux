@@ -18,6 +18,12 @@ It is distilled from the `command-center` directory of
   the rainbow, colour-cycle and breathing effects.
 - **Dashboard**: APU temperature, CPU load, battery state and fan speed, with a
   fan-curve editor.
+- **Applied fixes**: when a checkout of
+  [strix-halo-linux-setup](https://github.com/foolish-dev/strix-halo-linux-setup)
+  is installed (`~/strix-halo-linux-setup`, `/opt/strix-halo-linux-setup` or
+  `strix-halo-setup.sh` on `PATH`), the dashboard shows what that installer
+  reports as applied, pending a reboot, or rejected. Without it the panel is
+  simply absent.
 - **Tray icon**: the ROG eye in `assets/rog.png`. Delete that file to get an
   icon that changes with the power profile and the AC/battery state instead.
 

@@ -109,7 +109,7 @@ fi
 DESKTOP_FILE_CONTENT="[Desktop Entry]
 Type=Application
 Name=$APP_NAME
-Comment=G-Helper inspired dashboard for AMD Strix Halo devices
+Comment=Power, fan and lighting control for the ROG Flow Z13 and other Strix Halo machines
 Exec=python3 $APP_PY
 Icon=$ICON_NAME
 Terminal=false

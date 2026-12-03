@@ -602,12 +602,6 @@ class FixVerificationController(QObject):
         if override:
             yield Path(override)
 
-        try:
-            # modules/power_controller.py -> src -> command-center -> repo root
-            yield Path(__file__).resolve().parents[3] / "strix-halo-setup.sh"
-        except IndexError:
-            pass
-
         for path in (
             "/usr/local/share/strix-halo/strix-halo-setup.sh",
             "/opt/strix-halo-linux-setup/strix-halo-setup.sh",
