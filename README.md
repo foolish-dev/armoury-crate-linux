@@ -86,8 +86,10 @@ A window rule on the `armoury-crate` class makes it a floating panel.
 
 - Every action is a `z13ctl` call. If the plain call fails it is retried with
   `sudo -n`, which only works where sudo allows z13ctl without a password.
-- The chosen profile's name is kept in `~/.config/strix-halo/tray-profile.conf`,
-  the file the tray app used, so the eight-profile name survives a restart.
+- The `●` beside a profile is read from the machine every two seconds, from
+  the TDP and firmware profile z13ctl reports, so it follows changes made by
+  autoswitch or another tool. No profile is marked when the machine is in a
+  state none of the eight describes.
 - If `z13ctl` does not answer, the header says so and nothing is changed.
 
 ## Licence

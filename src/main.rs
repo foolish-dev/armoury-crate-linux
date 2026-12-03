@@ -225,8 +225,18 @@ fn cpu_times() -> Option<(u64, u64)> {
 }
 
 /// Where the tray app keeps the profile name, so both front ends agree.
-fn profile_cache() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/strix-halo/tray-profile.conf"))
+/// Which profile the machine is in, from the `Profile` and `TDP` lines of
+/// `z13ctl status`. A set TDP reads as `custom`, and the wattage tells the
+/// profiles apart; a firmware profile left at its own TDP is only one of ours
+/// when we have a profile without a TDP for it.
+fn live_profile(profile: &str, tdp: &str) -> Option<usize> {
+    let name = profile.split_whitespace().next()?;
+    if name == "custom" {
+        let watts = tdp.split('W').next()?.trim().parse().ok()?;
+        PROFILES.iter().position(|p| p.3 == Some(watts))
+    } else {
+        PROFILES.iter().position(|p| p.3.is_none() && p.2 == name)
+    }
 }
 
 struct Pane {
@@ -316,13 +326,10 @@ impl App {
             ollama_live: Vec::new(),
         };
         app.load_ollama();
-        app.profile = profile_cache()
-            .and_then(|p| fs::read_to_string(p).ok())
-            .and_then(|name| PROFILES.iter().position(|p| p.1 == name.trim()));
+        app.refresh();
         if let Some(i) = app.profile {
             app.panes[PERFORMANCE].state.select(Some(i));
         }
-        app.refresh();
         app
     }
 
@@ -331,6 +338,7 @@ impl App {
         self.available = ok;
         if ok {
             self.status = parse_status(&text);
+            self.profile = live_profile(field(&self.status, "Profile"), field(&self.status, "TDP"));
         }
         if let (Some(prev), Some(now)) = (self.cpu_prev, cpu_times()) {
             if now.1 > prev.1 {
@@ -416,7 +424,7 @@ impl App {
     }
 
     fn set_profile(&mut self, i: usize) {
-        let (label, name, firmware, tdp) = PROFILES[i];
+        let (label, _, firmware, tdp) = PROFILES[i];
         let mut result = z13ctl(&["profile", "--set", firmware]);
         if result.0 {
             if let Some(watts) = tdp {
@@ -427,14 +435,7 @@ impl App {
                 }
                 result = z13ctl(&args);
             }
-            self.profile = Some(i);
             self.panes[PERFORMANCE].state.select(Some(i));
-            if let Some(path) = profile_cache() {
-                if let Some(dir) = path.parent() {
-                    let _ = fs::create_dir_all(dir);
-                }
-                let _ = fs::write(path, format!("{name}\n"));
-            }
         }
         self.report(
             &format!(
@@ -740,6 +741,21 @@ mod tests {
         let text = ollama_dropin(&values);
         assert!(text.contains("[Service]\nEnvironment=\"OLLAMA_KEEP_ALIVE=2h\"\n"));
         assert!(text.contains("UnsetEnvironment=OLLAMA_MAX_LOADED_MODELS\n"));
+    }
+
+    #[test]
+    fn the_active_profile_is_read_from_the_machine() {
+        let label = |p, t| live_profile(p, t).map(|i| PROFILES[i].1);
+        let tdp = "40W (PL1) / 40W (PL2) / 45W (PL3)";
+        assert_eq!(label("custom (platform: balanced)", tdp), Some("balanced"));
+        assert_eq!(
+            label("custom (platform: quiet)", "18W (PL1)"),
+            Some("battery")
+        );
+        assert_eq!(label("custom (platform: balanced)", "52W (PL1)"), None);
+        assert_eq!(label("quiet (platform: quiet)", "30W (PL1)"), Some("quiet"));
+        assert_eq!(label("performance (platform: balanced)", "70W (PL1)"), None);
+        assert_eq!(label("", ""), None);
     }
 
     #[test]
