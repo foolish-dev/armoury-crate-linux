@@ -10,15 +10,20 @@ use std::{
 
 use ratatui::{
     crossterm::event::{self, Event, KeyCode, KeyEventKind},
-    layout::{Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Flex, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{
+        Block, BorderType, Clear, LineGauge, List, ListItem, ListState, Padding, Paragraph,
+        Sparkline, Tabs, Wrap,
+    },
     DefaultTerminal, Frame,
 };
 
 const ACCENT: Color = Color::Rgb(0xe0, 0x4a, 0x5a);
 const DIM: Color = Color::DarkGray;
+/// Behind the highlighted row: dark enough that swatches and marks stay readable.
+const SELECTED: Color = Color::Rgb(0x5c, 0x1f, 0x27);
 
 /// (label, name, z13ctl firmware profile, TDP override in watts)
 const PROFILES: [(&str, &str, &str, Option<u32>); 8] = [
@@ -105,6 +110,15 @@ const OLLAMA_Z13: [Option<&str>; 6] = [
     None,
     Some("1"),
     Some("q8_0"),
+];
+/// What each option is for, in the order of `OLLAMA_OPTIONS`.
+const OLLAMA_HELP: [&str; 6] = [
+    "How long a model stays in memory after its last request. Longer saves the reload; -1 never unloads.",
+    "How many models may be loaded at once. Each one takes its full size in memory.",
+    "Requests a model answers at the same time. Each one needs its own share of the context.",
+    "Context window for models that do not set their own. Larger uses more memory.",
+    "A faster attention path. The quantised KV cache types need it on.",
+    "Precision of the context cache. q8_0 halves its size for a very small speed cost; q4_0 quarters it.",
 ];
 /// Sorts after other drop-ins, so what is chosen here wins.
 const OLLAMA_DROPIN: &str = "/etc/systemd/system/ollama.service.d/zz-armoury-crate.conf";
@@ -199,6 +213,11 @@ fn battery() -> (Option<bool>, Option<u32>) {
     };
     for entry in dir.flatten() {
         let read = |f: &str| fs::read_to_string(entry.path().join(f)).ok();
+        // A stylus or mouse also appears here as a battery; its scope is Device.
+        let is = |f: &str, want: &str| read(f).is_some_and(|v| v.trim() == want);
+        if !is("type", "Battery") || is("scope", "Device") {
+            continue;
+        }
         if let (Some(status), Some(cap)) = (read("status"), read("capacity")) {
             let plugged = !status.trim().eq_ignore_ascii_case("discharging");
             return (Some(plugged), cap.trim().parse().ok());
@@ -275,10 +294,65 @@ const EFFECT: usize = 5;
 const OLLAMA: usize = 6;
 const LIGHTBAR_EFFECT: usize = 7;
 
+/// The sections, and the panes each one shows in the order ←→ visits them.
+const TABS: [(&str, &[usize]); 3] = [
+    ("Power", &[PERFORMANCE, LIMIT]),
+    (
+        "Lighting",
+        &[KEYBOARD, EFFECT, BRIGHTNESS, LIGHTBAR, LIGHTBAR_EFFECT],
+    ),
+    ("Ollama", &[OLLAMA]),
+];
+/// Samples kept for the header's graphs.
+const HISTORY: usize = 120;
+
+fn rgb(hex: &str) -> Color {
+    let n = u32::from_str_radix(hex, 16).unwrap_or(0);
+    Color::Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
+}
+
+fn panel(title: &str, focused: bool) -> Block<'static> {
+    let (border, name) = if focused {
+        (
+            Style::new().fg(ACCENT),
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        (Style::new().fg(DIM), Style::new())
+    };
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title(Span::styled(format!(" {title} "), name))
+}
+
+/// A panel for text, which unlike a list brings no margin of its own.
+fn text_panel(title: &str, focused: bool) -> Block<'static> {
+    panel(title, focused).padding(Padding::horizontal(1))
+}
+
+/// `key label` pairs for the bottom line.
+fn keys(pairs: &[(&str, &str)]) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (key, label) in pairs {
+        spans.push(Span::styled(
+            format!(" {key} "),
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(format!("{label} "), Style::new().fg(DIM)));
+    }
+    Line::from(spans)
+}
+
 struct App {
     panes: Vec<Pane>,
+    tab: usize,
     focus: usize,
     status: Vec<(String, String)>,
+    plugged: Option<bool>,
+    percent: Option<u32>,
+    cpu_history: Vec<u64>,
+    temp_history: Vec<u64>,
     available: bool,
     profile: Option<usize>,
     cpu: u32,
@@ -316,7 +390,12 @@ impl App {
                 Pane::new("Ollama", Vec::new()),
                 Pane::new("Lightbar effect", strs(&EFFECTS)),
             ],
+            tab: 0,
             focus: PERFORMANCE,
+            plugged: None,
+            percent: None,
+            cpu_history: Vec::new(),
+            temp_history: Vec::new(),
             status: Vec::new(),
             available: false,
             profile: None,
@@ -331,6 +410,12 @@ impl App {
         app.refresh();
         if let Some(i) = app.profile {
             app.panes[PERFORMANCE].state.select(Some(i));
+        }
+        if let Some(i) = app
+            .limit()
+            .and_then(|l| LIMITS.iter().position(|x| *x == l))
+        {
+            app.panes[LIMIT].state.select(Some(i));
         }
         app
     }
@@ -347,6 +432,21 @@ impl App {
                 self.cpu = ((now.0.saturating_sub(prev.0)) * 100 / (now.1 - prev.1)) as u32;
             }
             self.cpu_prev = Some(now);
+        }
+        (self.plugged, self.percent) = battery();
+        let temp = field(&self.status, "APU")
+            .split('°')
+            .next()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0);
+        for (history, value) in [
+            (&mut self.cpu_history, self.cpu as u64),
+            (&mut self.temp_history, temp),
+        ] {
+            history.push(value);
+            if history.len() > HISTORY {
+                history.remove(0);
+            }
         }
     }
 
@@ -449,8 +549,7 @@ impl App {
     }
 
     fn auto_optimize(&mut self) {
-        let (plugged, percent) = battery();
-        let i = recommend(plugged, percent, self.cpu);
+        let i = recommend(self.plugged, self.percent, self.cpu);
         if self.profile == Some(i) {
             self.message = format!("Auto Optimize: already on {}", PROFILES[i].1);
         } else {
@@ -459,8 +558,34 @@ impl App {
         }
     }
 
+    fn autoswitch(&self) -> bool {
+        field(&self.status, "Power").contains("autoswitch")
+    }
+
+    /// The charge limit in force, from `100% (limit: 80%)`.
+    fn limit(&self) -> Option<u32> {
+        let (_, limit) = field(&self.status, "Battery").split_once("limit:")?;
+        limit.trim().trim_end_matches("%)").parse().ok()
+    }
+
+    fn switch_tab(&mut self, tab: usize) {
+        self.tab = tab % TABS.len();
+        self.focus = TABS[self.tab].1[0];
+    }
+
+    fn step_pane(&mut self, forward: bool) {
+        let panes = TABS[self.tab].1;
+        let at = panes.iter().position(|p| *p == self.focus).unwrap_or(0);
+        let next = if forward {
+            at + 1
+        } else {
+            at + panes.len() - 1
+        };
+        self.focus = panes[next % panes.len()];
+    }
+
     fn toggle_autoswitch(&mut self) {
-        let on = field(&self.status, "Power").contains("autoswitch");
+        let on = self.autoswitch();
         let result = z13ctl(&["autoswitch", if on { "--off" } else { "--on" }]);
         self.report(
             if on {
@@ -547,15 +672,13 @@ impl App {
             }
             return true;
         }
-        let panes = self.panes.len();
         match code {
             KeyCode::Char('q') | KeyCode::Esc => return false,
-            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
-                self.focus = (self.focus + 1) % panes
-            }
-            KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
-                self.focus = (self.focus + panes - 1) % panes
-            }
+            KeyCode::Tab => self.switch_tab(self.tab + 1),
+            KeyCode::BackTab => self.switch_tab(self.tab + TABS.len() - 1),
+            KeyCode::Char(c @ '1'..='3') => self.switch_tab(c as usize - '1' as usize),
+            KeyCode::Right | KeyCode::Char('l') => self.step_pane(true),
+            KeyCode::Left | KeyCode::Char('h') => self.step_pane(false),
             KeyCode::Down | KeyCode::Char('j') => self.panes[self.focus].step(true),
             KeyCode::Up | KeyCode::Char('k') => self.panes[self.focus].step(false),
             KeyCode::Enter | KeyCode::Char(' ') => self.apply(),
@@ -574,136 +697,404 @@ impl App {
         true
     }
 
+    fn list(&mut self, frame: &mut Frame, area: Rect, pane: usize) {
+        let focused = pane == self.focus;
+        let limit = self.limit();
+        let mark = |on: bool, text: &str| {
+            let item = ListItem::new(format!("{} {text}", if on { "●" } else { " " }));
+            if on {
+                item.style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+            } else {
+                item
+            }
+        };
+        let items: Vec<ListItem> = self.panes[pane]
+            .items
+            .iter()
+            .enumerate()
+            .map(|(row, text)| match pane {
+                PERFORMANCE => mark(self.profile == Some(row), text),
+                LIMIT => mark(limit == Some(LIMITS[row]), text),
+                KEYBOARD | LIGHTBAR => {
+                    let swatch = match COLOURS.get(row) {
+                        Some((_, hex)) => Span::styled("██ ", Style::new().fg(rgb(hex))),
+                        None => Span::styled("░░ ", Style::new().fg(DIM)),
+                    };
+                    ListItem::new(Line::from(vec![swatch, Span::raw(text.clone())]))
+                }
+                _ => ListItem::new(text.clone()),
+            })
+            .collect();
+        // No foreground here: it would repaint the colour swatches.
+        let highlight = if focused {
+            Style::new().bg(SELECTED).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().add_modifier(Modifier::BOLD)
+        };
+        let list = List::new(items)
+            .block(panel(self.panes[pane].title, focused))
+            .highlight_style(highlight)
+            .highlight_symbol("▸ ");
+        frame.render_stateful_widget(list, area, &mut self.panes[pane].state);
+    }
+
+    /// The four cards under the title: temperature, load, battery, power.
+    fn cards(&self, frame: &mut Frame, area: Rect) {
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let dim = Style::new().fg(DIM);
+        let cards: [Rect; 4] = Layout::horizontal([Constraint::Ratio(1, 4); 4]).areas(area);
+        let rows = |frame: &mut Frame, area: Rect, title: &str| -> [Rect; 2] {
+            let block = panel(title, false);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            Layout::vertical([Constraint::Length(1); 2]).areas(inner)
+        };
+        let graph = |frame: &mut Frame, area: Rect, history: &[u64], max: u64| {
+            let from = history.len().saturating_sub(area.width as usize);
+            frame.render_widget(
+                Sparkline::default()
+                    .data(history[from..].iter().copied())
+                    .max(max)
+                    .style(Style::new().fg(ACCENT)),
+                area,
+            );
+        };
+
+        let [top, bottom] = rows(frame, cards[0], "Temperature");
+        let fans = field(&self.status, "Fans").replace(", mode:", " ·");
+        frame.render_widget(
+            Line::from(vec![
+                Span::styled(format!(" {}  ", field(&self.status, "APU")), bold),
+                Span::styled(fans, dim),
+            ]),
+            top,
+        );
+        graph(frame, bottom, &self.temp_history, 100);
+
+        let [top, bottom] = rows(frame, cards[1], "CPU");
+        frame.render_widget(Span::styled(format!(" {}%", self.cpu), bold), top);
+        graph(frame, bottom, &self.cpu_history, 100);
+
+        let [top, bottom] = rows(frame, cards[2], "Battery");
+        let percent = self.percent.unwrap_or(0).min(100);
+        frame.render_widget(
+            LineGauge::default()
+                .ratio(percent as f64 / 100.0)
+                .label(Span::styled(format!(" {percent}%"), bold))
+                .filled_style(Style::new().fg(ACCENT))
+                .unfilled_style(dim),
+            top,
+        );
+        let source = match self.plugged {
+            Some(true) => "mains",
+            Some(false) => "battery",
+            None => "",
+        };
+        let limit = self
+            .limit()
+            .map_or(String::new(), |l| format!(" · limit {l}%"));
+        frame.render_widget(Span::styled(format!(" {source}{limit}"), dim), bottom);
+
+        let [top, bottom] = rows(frame, cards[3], "Power");
+        let profile = match self.profile {
+            Some(i) => PROFILES[i].0.split_whitespace().next().unwrap_or(""),
+            None => field(&self.status, "Profile")
+                .split_whitespace()
+                .next()
+                .unwrap_or(""),
+        };
+        let switching = if self.autoswitch() {
+            "  autoswitch on"
+        } else {
+            ""
+        };
+        frame.render_widget(
+            Line::from(vec![
+                Span::styled(format!(" {profile}"), bold),
+                Span::styled(switching, dim),
+            ]),
+            top,
+        );
+        let tdp: String = field(&self.status, "TDP")
+            .split('/')
+            .filter_map(|part| part.split_whitespace().next())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        frame.render_widget(Span::styled(format!(" {tdp}"), dim), bottom);
+    }
+
+    fn power_tab(&mut self, frame: &mut Frame, area: Rect) {
+        let dim = Style::new().fg(DIM);
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let [top, history] =
+            Layout::vertical([Constraint::Length(15), Constraint::Min(0)]).areas(area);
+        let [left, right] =
+            Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)]).areas(top);
+        let [profiles, detail] =
+            Layout::vertical([Constraint::Length(10), Constraint::Length(5)]).areas(left);
+        let [limit, controls] =
+            Layout::vertical([Constraint::Length(5), Constraint::Length(10)]).areas(right);
+        self.list(frame, profiles, PERFORMANCE);
+        self.list(frame, limit, LIMIT);
+
+        let (label, _, firmware, tdp) = PROFILES[self.panes[PERFORMANCE].selected()];
+        let name = label.split_whitespace().next().unwrap_or(label);
+        let watts = tdp.map_or("the firmware's own".to_string(), |w| format!("{w} W"));
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(vec![
+                    Span::styled("Firmware profile  ", dim),
+                    Span::raw(firmware),
+                ]),
+                Line::from(vec![
+                    Span::styled("Power limit       ", dim),
+                    Span::raw(watts),
+                ]),
+            ])
+            .block(text_panel(name, false)),
+            detail,
+        );
+
+        let pick = recommend(self.plugged, self.percent, self.cpu);
+        let pick_name = PROFILES[pick].0.split_whitespace().next().unwrap_or("");
+        let why = match (self.plugged, self.percent) {
+            (Some(false), Some(p)) => format!("on battery at {p}%"),
+            _ => format!("on mains, CPU at {}%", self.cpu),
+        };
+        let switching = if self.autoswitch() { "on" } else { "off" };
+        let entry = |name: &str, value: String, note: String| {
+            Line::from(vec![
+                Span::styled(format!("{name:<15}"), dim),
+                Span::styled(value, bold),
+                Span::styled(note, dim),
+            ])
+        };
+        let hint = |text: &str| Line::styled(format!("{:15}{text}", ""), dim);
+        frame.render_widget(
+            Paragraph::new(vec![
+                entry("Auto Optimize", pick_name.into(), format!("  ({why})")),
+                hint("o applies it once"),
+                Line::raw(""),
+                entry("Autoswitch", switching.into(), String::new()),
+                hint("a lets z13ctl follow the charger"),
+                Line::raw(""),
+                entry("Fans", field(&self.status, "Fans").into(), String::new()),
+                hint("f sets a curve; empty returns to firmware"),
+            ])
+            .block(text_panel("Controls", false)),
+            controls,
+        );
+
+        let [temp, cpu] =
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .areas(history);
+        for (area, title, data) in [
+            (temp, "Temperature, last four minutes", &self.temp_history),
+            (cpu, "CPU load, last four minutes", &self.cpu_history),
+        ] {
+            let block = panel(title, false);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let from = data.len().saturating_sub(inner.width as usize);
+            frame.render_widget(
+                Sparkline::default()
+                    .data(data[from..].iter().copied())
+                    .max(100)
+                    .style(Style::new().fg(ACCENT)),
+                inner,
+            );
+        }
+    }
+
+    fn lighting_tab(&mut self, frame: &mut Frame, area: Rect) {
+        let columns: [Rect; 4] = Layout::horizontal([Constraint::Ratio(1, 4); 4]).areas(area);
+        let [effect, brightness] =
+            Layout::vertical([Constraint::Length(6), Constraint::Length(6)]).areas(columns[1]);
+        let [bar_effect] = Layout::vertical([Constraint::Length(6)]).areas(columns[3]);
+        let [keyboard] = Layout::vertical([Constraint::Length(11)]).areas(columns[0]);
+        let [lightbar] = Layout::vertical([Constraint::Length(11)]).areas(columns[2]);
+        self.list(frame, keyboard, KEYBOARD);
+        self.list(frame, effect, EFFECT);
+        self.list(frame, brightness, BRIGHTNESS);
+        self.list(frame, lightbar, LIGHTBAR);
+        self.list(frame, bar_effect, LIGHTBAR_EFFECT);
+        let [_, note] =
+            Layout::vertical([Constraint::Length(12), Constraint::Length(4)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::raw("An effect uses the colour highlighted in its zone's colour list."),
+                Line::styled(
+                    "The lists start on Cyan and Off, not on what the lights show now.",
+                    Style::new().fg(DIM),
+                ),
+            ])
+            .block(text_panel("How it applies", false)),
+            note,
+        );
+    }
+
+    fn ollama_tab(&mut self, frame: &mut Frame, area: Rect) {
+        let dim = Style::new().fg(DIM);
+        let [left, right] =
+            Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)])
+                .areas(area);
+        let [options, changes] =
+            Layout::vertical([Constraint::Length(8), Constraint::Length(9)]).areas(left);
+        let [about] = Layout::vertical([Constraint::Length(17)]).areas(right);
+        self.list(frame, options, OLLAMA);
+
+        let staged = (0..self.ollama.len())
+            .filter(|i| self.ollama[*i] != self.ollama_live[*i])
+            .count();
+        let pending = if staged == 0 {
+            Line::styled("Nothing staged. Enter steps the highlighted option.", dim)
+        } else {
+            Line::styled(
+                format!("{staged} staged, marked *."),
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                pending,
+                Line::raw(""),
+                Line::raw("w writes the staged values and restarts Ollama, which unloads any loaded model."),
+                Line::raw(""),
+                Line::raw("p does the same with the Flow Z13 preset."),
+            ])
+            .wrap(Wrap { trim: true })
+            .block(text_panel("Changes", false)),
+            changes,
+        );
+
+        let i = self.panes[OLLAMA].selected();
+        let (label, variable, offered) = OLLAMA_OPTIONS[i];
+        let preset = OLLAMA_Z13[i].unwrap_or("default");
+        let row = |name: &str, value: String| {
+            Line::from(vec![
+                Span::styled(format!("{name:<11}"), dim),
+                Span::raw(value),
+            ])
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::raw(OLLAMA_HELP[i]),
+                Line::raw(""),
+                row("Variable", variable.into()),
+                row("Values", format!("default, {}", offered.join(", "))),
+                row("Z13 preset", preset.into()),
+                Line::raw(""),
+                Line::styled(format!("Written to {OLLAMA_DROPIN}"), dim),
+            ])
+            .wrap(Wrap { trim: true })
+            .block(text_panel(label, false)),
+            about,
+        );
+    }
+
     fn draw(&mut self, frame: &mut Frame) {
-        let [header, body, input, footer] = Layout::vertical([
-            Constraint::Length(5),
-            Constraint::Min(10),
-            Constraint::Length(3),
+        let dim = Style::new().fg(DIM);
+        let accent = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+        let [title, cards, tabs, body, message, help] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(4),
+            Constraint::Length(1),
+            Constraint::Min(12),
+            Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(frame.area());
 
-        let stat = |label: &str, value: &str| {
-            vec![
-                Span::styled(format!("{label} "), Style::new().fg(DIM)),
-                Span::styled(
-                    format!("{value}   "),
-                    Style::new().add_modifier(Modifier::BOLD),
-                ),
-            ]
-        };
-        let row = |keys: &[&str]| {
-            Line::from(
-                keys.iter()
-                    .flat_map(|k| stat(k, field(&self.status, k)))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let mut first = row(&["APU", "Fans", "Battery"]);
-        first.spans.extend(stat("CPU", &format!("{}%", self.cpu)));
-        let lines = if self.available {
-            vec![first, row(&["Profile", "Power"]), row(&["TDP"])]
-        } else {
-            vec![
-                first,
-                Line::styled(
-                    "z13ctl is not answering: showing nothing, changing nothing",
-                    Style::new().fg(ACCENT),
-                ),
-            ]
-        };
         frame.render_widget(
-            Paragraph::new(lines).block(
-                Block::new()
-                    .borders(Borders::ALL)
-                    .border_style(Style::new().fg(ACCENT))
-                    .title(Span::styled(
-                        " ARMOURY CRATE ",
-                        Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
-                    )),
-            ),
-            header,
+            Line::from(vec![
+                Span::styled(" ARMOURY CRATE", accent),
+                Span::styled("  ROG Flow Z13", dim),
+            ]),
+            title,
         );
-
-        let [left, middle, right] = Layout::horizontal([
-            Constraint::Percentage(34),
-            Constraint::Percentage(33),
-            Constraint::Percentage(33),
-        ])
-        .areas(body);
-        let [limit, brightness, effect, bar_effect] = Layout::vertical([
-            Constraint::Length(5),
-            Constraint::Length(6),
-            Constraint::Length(6),
-            Constraint::Min(6),
-        ])
-        .areas(middle);
-        let [keyboard, lightbar] =
-            Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(right);
-        let [left, ollama] =
-            Layout::vertical([Constraint::Length(10), Constraint::Min(8)]).areas(left);
-        let areas: [Rect; 8] = [
-            left, limit, keyboard, lightbar, brightness, effect, ollama, bar_effect,
-        ];
-        let active = self.profile;
-        for (i, pane) in self.panes.iter_mut().enumerate() {
-            let focused = i == self.focus;
-            let items: Vec<ListItem> = pane
-                .items
-                .iter()
-                .enumerate()
-                .map(|(row, text)| {
-                    let current = i == PERFORMANCE && active == Some(row);
-                    let style = if current {
-                        Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::new()
-                    };
-                    ListItem::new(format!("{}{text}", if current { "● " } else { "  " }))
-                        .style(style)
-                })
-                .collect();
-            let border = if focused {
-                Style::new().fg(ACCENT)
-            } else {
-                Style::new().fg(DIM)
-            };
-            let list = List::new(items)
-                .block(
-                    Block::new()
-                        .borders(Borders::ALL)
-                        .border_style(border)
-                        .title(format!(" {} ", pane.title)),
-                )
-                .highlight_style(if focused {
-                    Style::new().add_modifier(Modifier::REVERSED)
-                } else {
-                    Style::new()
-                });
-            frame.render_stateful_widget(list, areas[i], &mut pane.state);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                concat!("v", env!("CARGO_PKG_VERSION"), " "),
+                dim,
+            ))
+            .alignment(Alignment::Right),
+            title,
+        );
+        self.cards(frame, cards);
+        frame.render_widget(
+            Tabs::new(
+                TABS.iter()
+                    .enumerate()
+                    .map(|(i, (name, _))| format!(" {} {name} ", i + 1)),
+            )
+            .select(self.tab)
+            .style(dim)
+            .highlight_style(
+                Style::new()
+                    .bg(ACCENT)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .divider("")
+            .padding("", " "),
+            tabs,
+        );
+        match self.tab {
+            0 => self.power_tab(frame, body),
+            1 => self.lighting_tab(frame, body),
+            _ => self.ollama_tab(frame, body),
         }
 
-        let (title, text) = match &self.curve {
-            Some(curve) => (
-                " Fan curve: eight temp:percent pairs, empty to reset, Enter to apply, Esc to cancel ",
-                format!("{curve}▏"),
-            ),
-            None => (" Last action ", self.message.clone()),
+        let status = if !self.available {
+            Line::styled(
+                " z13ctl is not answering: showing nothing, changing nothing",
+                accent,
+            )
+        } else if self.message.is_empty() {
+            Line::raw("")
+        } else {
+            Line::from(vec![
+                Span::styled(" › ", accent),
+                Span::raw(self.message.clone()),
+            ])
         };
-        frame.render_widget(
-            Paragraph::new(text).block(
-                Block::new()
-                    .borders(Borders::ALL)
-                    .border_style(Style::new().fg(DIM))
-                    .title(title),
-            ),
-            input,
-        );
-        frame.render_widget(
-            Paragraph::new("Tab pane  ↑↓ move  Enter apply  o Optimize  a Autoswitch  f fans  w Ollama  p Z13 preset  r reload  q quit")
-                .style(Style::new().fg(DIM)),
-            footer,
-        );
+        frame.render_widget(status, message);
+
+        let mut pairs = vec![
+            ("Tab", "section"),
+            ("←→", "pane"),
+            ("↑↓", "move"),
+            ("Enter", "apply"),
+        ];
+        pairs.extend(match self.tab {
+            0 => vec![("o", "optimize"), ("a", "autoswitch"), ("f", "fan curve")],
+            1 => vec![],
+            _ => vec![("w", "write"), ("p", "Z13 preset")],
+        });
+        pairs.extend([("r", "reload"), ("q", "quit")]);
+        frame.render_widget(keys(&pairs), help);
+
+        if let Some(curve) = &self.curve {
+            let [across] = Layout::horizontal([Constraint::Length(74)])
+                .flex(Flex::Center)
+                .areas(frame.area());
+            let [popup] = Layout::vertical([Constraint::Length(5)])
+                .flex(Flex::Center)
+                .areas(across);
+            frame.render_widget(Clear, popup);
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::raw(format!("{curve}▏")),
+                    Line::raw(""),
+                    Line::styled(
+                        "eight temp:percent pairs · empty resets · Enter applies · Esc cancels",
+                        dim,
+                    ),
+                ])
+                .block(text_panel("Fan curve", true)),
+                popup,
+            );
+        }
     }
 }
 
@@ -772,6 +1163,39 @@ mod tests {
         assert_eq!(label("quiet (platform: quiet)", "30W (PL1)"), Some("quiet"));
         assert_eq!(label("performance (platform: balanced)", "70W (PL1)"), None);
         assert_eq!(label("", ""), None);
+    }
+
+    #[test]
+    fn every_section_draws_at_any_size() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut app = App::new();
+        app.curve = Some("50:30".into());
+        for (width, height) in [(109, 32), (40, 10), (1, 1)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for tab in 0..TABS.len() {
+                app.switch_tab(tab);
+                terminal.draw(|frame| app.draw(frame)).unwrap();
+            }
+        }
+        let mut terminal = Terminal::new(TestBackend::new(109, 32)).unwrap();
+        app.curve = None;
+        app.switch_tab(2);
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for text in [
+            "ARMOURY CRATE",
+            "3 Ollama",
+            "OLLAMA_KEEP_ALIVE",
+            "Z13 preset",
+        ] {
+            assert!(screen.contains(text), "{text} is not on screen");
+        }
     }
 
     #[test]

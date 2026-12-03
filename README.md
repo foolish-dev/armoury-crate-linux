@@ -11,7 +11,14 @@ Up to 0.x this repository held a PyQt6 tray app distilled from
 1.0.0 replaces it with the terminal app. The tray app is in the history, at
 commit `39c614e`.
 
-![Armoury Crate in a terminal: status header, performance profiles, Ollama options and lighting panes](assets/screenshot.png)
+![The Power section: status cards, performance profiles, battery limit, automation and history graphs](assets/screenshot.png)
+
+| Lighting | Ollama |
+|---|---|
+| ![The Lighting section: colour lists with swatches, effects and brightness](assets/screenshot-lighting.png) | ![The Ollama section: six server settings with an explanation of the highlighted one](assets/screenshot-ollama.png) |
+
+The screen has three sections under a row of live cards (temperature and fans,
+CPU load, battery, power): **Power**, **Lighting** and **Ollama**.
 
 ## What it does
 
@@ -65,15 +72,16 @@ cargo install --path . --locked
 
 | Key | Action |
 |---|---|
-| `Tab` / `←` `→` | next / previous pane |
-| `↑` `↓` | move within a pane |
+| `Tab` / `1` `2` `3` | switch section |
+| `←` `→` | next / previous list in the section |
+| `↑` `↓` | move within a list |
 | `Enter` | apply the highlighted entry |
 | `o` | Auto Optimize |
 | `a` | Auto Switch on or off |
 | `f` | type a fan curve |
 | `w` | write the staged Ollama options and restart Ollama |
 | `p` | apply the Flow Z13 Ollama preset |
-| `r` | refresh |
+| `r` | reload |
 | `q` | quit |
 
 ## On the Armoury Crate button
