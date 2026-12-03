@@ -1,4 +1,1 @@
-__pycache__/
-*.py[cod]
-.pytest_cache/
-tui/target/
+target/

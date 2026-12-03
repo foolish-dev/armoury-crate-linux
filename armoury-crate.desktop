@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Armoury Crate
+Comment=Power, fan and lighting control for the ROG Flow Z13
+Exec=armoury-crate
+Icon=armoury-crate
+Terminal=true
+Categories=Settings;HardwareSettings;
+Keywords=power;battery;profile;asus;rog;z13ctl;
