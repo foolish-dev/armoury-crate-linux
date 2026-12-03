@@ -11,6 +11,8 @@ Up to 0.x this repository held a PyQt6 tray app distilled from
 1.0.0 replaces it with the terminal app. The tray app is in the history, at
 commit `39c614e`.
 
+![Armoury Crate in a terminal: status header, performance profiles, Ollama options and lighting panes](assets/screenshot.png)
+
 ## What it does
 
 - **Status**: APU temperature, fan speed, battery and charge limit, CPU load,
