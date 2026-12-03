@@ -27,6 +27,14 @@ commit `39c614e`.
 - **Battery limit**: 60, 80 or 100%.
 - **Lighting**: a colour for the keyboard and for the lightbar, keyboard
   brightness, and the static, rainbow, breathe and cycle effects.
+- **Ollama**: six server settings for running local models on this machine:
+  keep-alive, loaded models, parallel requests, context length, flash attention
+  and KV cache type. `Enter` steps an option through its values and back to
+  Ollama's default; changes are only staged (marked `*`) until `w` writes them
+  to `/etc/systemd/system/ollama.service.d/zz-armoury-crate.conf` and restarts
+  the `ollama` service, which unloads any loaded model. That step asks for
+  authorisation through polkit. The file sorts last, so it overrides other
+  drop-ins for those six settings; delete it to get them back.
 - **Fan curve** (`f`): type eight `temp:percent` pairs; an empty line hands the
   fans back to the firmware.
 
@@ -54,6 +62,7 @@ install -Dm644 assets/rog.png ~/.local/share/icons/hicolor/512x512/apps/armoury-
 | `o` | Auto Optimize |
 | `a` | Auto Switch on or off |
 | `f` | type a fan curve |
+| `w` | write the staged Ollama options and restart Ollama |
 | `r` | refresh |
 | `q` | quit |
 

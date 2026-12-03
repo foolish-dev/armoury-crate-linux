@@ -68,6 +68,79 @@ fn recommend(plugged: Option<bool>, percent: Option<u32>, cpu: u32) -> usize {
     PROFILES.iter().position(|p| p.1 == name).unwrap_or(4)
 }
 
+/// Ollama server settings worth tuning on this machine: label, the variable
+/// `ollama serve` reads, and the values offered. Not set means Ollama's default.
+const OLLAMA_OPTIONS: [(&str, &str, &[&str]); 6] = [
+    (
+        "Keep alive",
+        "OLLAMA_KEEP_ALIVE",
+        &["5m", "30m", "2h", "-1"],
+    ),
+    (
+        "Loaded models",
+        "OLLAMA_MAX_LOADED_MODELS",
+        &["1", "2", "3"],
+    ),
+    ("Parallel requests", "OLLAMA_NUM_PARALLEL", &["1", "2", "4"]),
+    (
+        "Context length",
+        "OLLAMA_CONTEXT_LENGTH",
+        &["4096", "8192", "16384", "32768", "65536"],
+    ),
+    ("Flash attention", "OLLAMA_FLASH_ATTENTION", &["0", "1"]),
+    (
+        "KV cache type",
+        "OLLAMA_KV_CACHE_TYPE",
+        &["f16", "q8_0", "q4_0"],
+    ),
+];
+/// Sorts after other drop-ins, so what is chosen here wins.
+const OLLAMA_DROPIN: &str = "/etc/systemd/system/ollama.service.d/zz-armoury-crate.conf";
+
+/// The value of each option in a unit's `Environment=` property.
+fn ollama_values(environment: &str) -> Vec<Option<String>> {
+    OLLAMA_OPTIONS
+        .iter()
+        .map(|(_, var, _)| {
+            environment
+                .split_whitespace()
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(k, _)| k == var)
+                .map(|(_, v)| v.to_string())
+        })
+        .collect()
+}
+
+/// The option's next value: through the offered ones, then back to the default.
+fn next_value(current: Option<&str>, offered: &[&str]) -> Option<String> {
+    let next = match current.and_then(|c| offered.iter().position(|o| *o == c)) {
+        Some(i) => i + 1,
+        None => 0,
+    };
+    offered.get(next).map(|v| v.to_string())
+}
+
+/// A systemd drop-in that sets every option, or clears it where the default is wanted.
+fn ollama_dropin(values: &[Option<String>]) -> String {
+    let mut text =
+        String::from("# Written by Armoury Crate; edit there, or delete this file.\n[Service]\n");
+    for ((_, var, _), value) in OLLAMA_OPTIONS.iter().zip(values) {
+        text += &match value {
+            Some(v) => format!("Environment=\"{var}={v}\"\n"),
+            None => format!("UnsetEnvironment={var}\n"),
+        };
+    }
+    text
+}
+
+fn ollama_environment() -> String {
+    Command::new("systemctl")
+        .args(["show", "ollama", "-p", "Environment", "--value"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
 /// Run z13ctl, falling back to `sudo -n` when the plain call fails, as the
 /// tray app does. Returns whether it succeeded and what it printed.
 fn z13ctl(args: &[&str]) -> (bool, String) {
@@ -177,6 +250,7 @@ const KEYBOARD: usize = 2;
 const LIGHTBAR: usize = 3;
 const BRIGHTNESS: usize = 4;
 const EFFECT: usize = 5;
+const OLLAMA: usize = 6;
 
 struct App {
     panes: Vec<Pane>,
@@ -189,6 +263,9 @@ struct App {
     message: String,
     /// The fan curve being typed, when the input line is open.
     curve: Option<String>,
+    /// Ollama options as shown, and as the service has them.
+    ollama: Vec<Option<String>>,
+    ollama_live: Vec<Option<String>>,
 }
 
 impl App {
@@ -213,6 +290,7 @@ impl App {
                 Pane::new("Lightbar colour", colours()),
                 Pane::new("Keyboard brightness", strs(&LEVELS)),
                 Pane::new("Keyboard effect", strs(&EFFECTS)),
+                Pane::new("Ollama", Vec::new()),
             ],
             focus: PERFORMANCE,
             status: Vec::new(),
@@ -222,7 +300,10 @@ impl App {
             cpu_prev: cpu_times(),
             message: String::new(),
             curve: None,
+            ollama: Vec::new(),
+            ollama_live: Vec::new(),
         };
+        app.load_ollama();
         app.profile = profile_cache()
             .and_then(|p| fs::read_to_string(p).ok())
             .and_then(|name| PROFILES.iter().position(|p| p.1 == name.trim()));
@@ -245,6 +326,61 @@ impl App {
             }
             self.cpu_prev = Some(now);
         }
+    }
+
+    fn load_ollama(&mut self) {
+        self.ollama_live = ollama_values(&ollama_environment());
+        self.ollama = self.ollama_live.clone();
+        self.list_ollama();
+    }
+
+    fn list_ollama(&mut self) {
+        self.panes[OLLAMA].items = OLLAMA_OPTIONS
+            .iter()
+            .enumerate()
+            .map(|(i, (label, _, _))| {
+                let value = self.ollama[i].as_deref().unwrap_or("default");
+                let staged = if self.ollama[i] != self.ollama_live[i] {
+                    " *"
+                } else {
+                    ""
+                };
+                format!("{label:<18}{value}{staged}")
+            })
+            .collect();
+    }
+
+    /// Write the staged options as a drop-in and restart Ollama, as root via polkit.
+    fn write_ollama(&mut self) {
+        if self.ollama == self.ollama_live {
+            self.message = "Ollama: nothing staged (Enter on an option changes it)".into();
+            return;
+        }
+        // Root installs this file, so it must not sit where others can swap it.
+        let staged = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("armoury-crate-ollama.conf");
+        let result = fs::write(&staged, ollama_dropin(&self.ollama))
+            .and_then(|_| {
+                Command::new("pkexec")
+                    .args(["--disable-internal-agent", "sh", "-c"])
+                    .arg("install -Dm644 \"$1\" \"$2\" && systemctl daemon-reload && systemctl try-restart ollama")
+                    .arg("sh")
+                    .arg(&staged)
+                    .arg(OLLAMA_DROPIN)
+                    .output()
+            })
+            .map(|o| {
+                (
+                    o.status.success(),
+                    String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                )
+            })
+            .unwrap_or_else(|e| (false, e.to_string()));
+        let _ = fs::remove_file(&staged);
+        self.load_ollama();
+        self.report("Ollama options written, service restarted", result);
     }
 
     fn report(&mut self, what: &str, result: (bool, String)) {
@@ -340,6 +476,14 @@ impl App {
                 let result = z13ctl(&["--device", "keyboard", "apply", "--mode", EFFECTS[i]]);
                 self.report(&format!("Keyboard effect {}", EFFECTS[i]), result);
             }
+            OLLAMA => {
+                let (label, _, offered) = OLLAMA_OPTIONS[i];
+                self.ollama[i] = next_value(self.ollama[i].as_deref(), offered);
+                self.list_ollama();
+                self.message = format!(
+                    "Ollama {label} staged: w writes it and restarts Ollama, unloading any model"
+                );
+            }
             _ => {}
         }
     }
@@ -381,7 +525,9 @@ impl App {
             KeyCode::Char('o') => self.auto_optimize(),
             KeyCode::Char('a') => self.toggle_autoswitch(),
             KeyCode::Char('f') => self.curve = Some(String::new()),
+            KeyCode::Char('w') => self.write_ollama(),
             KeyCode::Char('r') => {
+                self.load_ollama();
                 self.refresh();
                 self.message = "Refreshed".into();
             }
@@ -455,7 +601,9 @@ impl App {
         .areas(middle);
         let [keyboard, lightbar] =
             Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(right);
-        let areas: [Rect; 6] = [left, limit, keyboard, lightbar, brightness, effect];
+        let [left, ollama] =
+            Layout::vertical([Constraint::Length(10), Constraint::Min(8)]).areas(left);
+        let areas: [Rect; 7] = [left, limit, keyboard, lightbar, brightness, effect, ollama];
         let active = self.profile;
         for (i, pane) in self.panes.iter_mut().enumerate() {
             let focused = i == self.focus;
@@ -511,7 +659,7 @@ impl App {
             input,
         );
         frame.render_widget(
-            Paragraph::new("Tab/←→ pane  ↑↓ move  Enter apply  o Auto Optimize  a Auto Switch  f fan curve  r refresh  q quit")
+            Paragraph::new("Tab pane  ↑↓ move  Enter apply  o Optimize  a Auto Switch  f fans  w write Ollama  r refresh  q quit")
                 .style(Style::new().fg(DIM)),
             footer,
         );
@@ -550,6 +698,20 @@ mod tests {
 
     fn name(plugged: Option<bool>, percent: Option<u32>, cpu: u32) -> &'static str {
         PROFILES[recommend(plugged, percent, cpu)].1
+    }
+
+    #[test]
+    fn ollama_options_are_read_cycled_and_written() {
+        let values = ollama_values("HOME=/x OLLAMA_KEEP_ALIVE=2h OLLAMA_KV_CACHE_TYPE=q8_0");
+        assert_eq!(values[0].as_deref(), Some("2h"));
+        assert_eq!(values[1], None);
+        assert_eq!(next_value(None, &["1", "2"]).as_deref(), Some("1"));
+        assert_eq!(next_value(Some("1"), &["1", "2"]).as_deref(), Some("2"));
+        assert_eq!(next_value(Some("2"), &["1", "2"]), None);
+        assert_eq!(next_value(Some("7"), &["1", "2"]).as_deref(), Some("1"));
+        let text = ollama_dropin(&values);
+        assert!(text.contains("[Service]\nEnvironment=\"OLLAMA_KEEP_ALIVE=2h\"\n"));
+        assert!(text.contains("UnsetEnvironment=OLLAMA_MAX_LOADED_MODELS\n"));
     }
 
     #[test]
