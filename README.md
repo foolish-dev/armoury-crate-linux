@@ -14,6 +14,11 @@ It is distilled from the `command-center` directory of
 
 - **Power**: eight profiles from Emergency (10 W) to Maximum (90 W), automatic
   switching between an AC and a battery profile, and a battery charge limit.
+- **Auto Optimize**: one click picks the profile for right now. On battery the
+  charge decides (Emergency at 15% or less, Battery at 40% or less, Efficient
+  above that); on mains the CPU load decides (Turbo at 60% or more, Balanced
+  below). It applies once and does not keep adjusting; Auto Switch is the
+  setting that follows the charger.
 - **Lighting**: static colours per zone (keyboard, lightbar), brightness, and
   the rainbow, colour-cycle and breathing effects.
 - **Dashboard**: APU temperature, CPU load, battery state and fan speed, with a

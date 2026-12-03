@@ -495,6 +495,15 @@ class DashboardWindow(QWidget):
         self._auto_btn = auto_btn
         hbox.addWidget(auto_btn)
 
+        optimize_btn = QPushButton("✨ Auto Optimize")
+        optimize_btn.setObjectName("footer_btn")
+        optimize_btn.setToolTip(
+            "Pick the profile for right now: by charge on battery, by CPU load on mains"
+        )
+        optimize_btn.clicked.connect(self._auto_optimize)
+        self._optimize_btn = optimize_btn
+        hbox.addWidget(optimize_btn)
+
         hbox.addStretch()
 
         ver_lbl = QLabel(f"v{VERSION}")
@@ -524,6 +533,7 @@ class DashboardWindow(QWidget):
         self.curve_input.setEnabled(power_available)
         self._fan_apply_btn.setEnabled(power_available)
         self._auto_btn.setEnabled(power_available)
+        self._optimize_btn.setEnabled(power_available)
         self.curve_input.setPlaceholderText(
             self._fan_curve_placeholder if power_available else "Hardware control backend unavailable on this device"
         )
@@ -719,6 +729,11 @@ class DashboardWindow(QWidget):
     # ------------------------------------------------------------------
     def _set_profile(self, code):
         self.power.set_profile(code)
+        self._update_profile_buttons()
+
+    def _auto_optimize(self):
+        cpu = psutil.cpu_percent() if psutil else None
+        self.power.auto_optimize(cpu)
         self._update_profile_buttons()
 
     def _update_profile_buttons(self):

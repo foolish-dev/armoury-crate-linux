@@ -27,6 +27,33 @@ _AUTO_CONFIG_FILE = Path.home() / ".config" / "strix-halo" / "auto.conf"
 _PROFILE_CACHE_FILE = Path.home() / ".config" / "strix-halo" / "tray-profile.conf"
 
 
+# Auto Optimize thresholds: battery percentages at or below which the lower
+# profile is chosen, and the CPU load that earns Turbo on mains.
+OPTIMIZE_CRITICAL_BATTERY = 15
+OPTIMIZE_LOW_BATTERY = 40
+OPTIMIZE_BUSY_CPU = 60
+
+
+def recommend_profile(plugged, percent, cpu_percent):
+    """Pick the profile Auto Optimize applies, with a one-line reason.
+
+    On battery the charge decides: Emergency when nearly empty, Battery when
+    low, Efficient otherwise. On mains the load decides: Turbo while the CPU is
+    busy, Balanced when it is not. An unknown power source is treated as mains,
+    and an unknown charge as a healthy one.
+    """
+    if plugged is False:
+        if percent is not None and percent <= OPTIMIZE_CRITICAL_BATTERY:
+            return "emergency", f"on battery at {percent}%"
+        if percent is not None and percent <= OPTIMIZE_LOW_BATTERY:
+            return "battery", f"on battery at {percent}%"
+        return "efficient", "on battery" if percent is None else f"on battery at {percent}%"
+    cpu = int(cpu_percent or 0)
+    if cpu >= OPTIMIZE_BUSY_CPU:
+        return "performance", f"on mains, CPU at {cpu}%"
+    return "balanced", f"on mains, CPU at {cpu}%"
+
+
 class PowerController:
     """Manages power profiles and battery settings via z13ctl."""
 
@@ -415,6 +442,18 @@ class PowerController:
         except Exception as e:
             self.notifier.notify_error("Profile Change Failed", str(e))
             return False
+
+    def auto_optimize(self, cpu_percent=None):
+        """Apply the profile that suits the power source, charge and load now."""
+        if not self.available:
+            return self._notify_unavailable("Auto Optimize")
+        batt = self.get_battery_info()
+        profile, reason = recommend_profile(batt.get("plugged"), batt.get("percent"), cpu_percent)
+        if profile == self.current_profile:
+            self.notifier.notify("Auto Optimize", f"Already on {profile} ({reason})", "info", 2500)
+            return profile
+        # set_profile sends its own notification for the change.
+        return profile if self.set_profile(profile) else None
 
     def set_tdp(self, watts):
         if not self.available:

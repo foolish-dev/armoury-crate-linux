@@ -21,13 +21,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
           python -m pip install --upgrade pip
-          python -m pip install PyQt6 psutil pyflakes
+          python -m pip install PyQt6 psutil pyflakes pytest
       - name: Shell syntax
         run: bash -n install-tray.sh install-policy.sh
       - name: Python compiles
         run: python -m py_compile src/command_center.py src/modules/*.py
       - name: Lint
-        run: python -m pyflakes src
+        run: python -m pyflakes src tests
+      - name: Tests
+        run: python -m pytest -q tests
       - name: The app imports without a display
         env:
           QT_QPA_PLATFORM: offscreen
