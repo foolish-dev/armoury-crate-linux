@@ -69,3 +69,9 @@ where it is. The name shown in the tray and the launcher is read from
 - **Changes do not apply**: check that the `z13ctl` user daemon is running
   (`systemctl --user status z13ctl.service`). If your account was only just
   added to the `users` group, log out and back in.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The licence covers the code. The ROG logo in
+`assets/rog.png` and the names "ROG" and "Armoury Crate" are trademarks of
+ASUSTeK Computer Inc. and are not licensed by this repository.
