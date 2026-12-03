@@ -94,6 +94,18 @@ const OLLAMA_OPTIONS: [(&str, &str, &[&str]); 6] = [
         &["f16", "q8_0", "q4_0"],
     ),
 ];
+/// The Flow Z13 preset, in the order of `OLLAMA_OPTIONS`. The machine runs one
+/// model out of shared memory, so: keep it resident, never load a second or
+/// split the context between requests, and halve the KV cache with q8_0 (which
+/// needs flash attention). Context length stays with the model.
+const OLLAMA_Z13: [Option<&str>; 6] = [
+    Some("2h"),
+    Some("1"),
+    Some("1"),
+    None,
+    Some("1"),
+    Some("q8_0"),
+];
 /// Sorts after other drop-ins, so what is chosen here wins.
 const OLLAMA_DROPIN: &str = "/etc/systemd/system/ollama.service.d/zz-armoury-crate.conf";
 
@@ -350,6 +362,17 @@ impl App {
             .collect();
     }
 
+    /// Stage the Flow Z13 preset and write it, in one step.
+    fn optimize_ollama(&mut self) {
+        self.ollama = OLLAMA_Z13.iter().map(|v| v.map(String::from)).collect();
+        self.list_ollama();
+        if self.ollama == self.ollama_live {
+            self.message = "Ollama already has the Z13 preset".into();
+        } else {
+            self.write_ollama();
+        }
+    }
+
     /// Write the staged options as a drop-in and restart Ollama, as root via polkit.
     fn write_ollama(&mut self) {
         if self.ollama == self.ollama_live {
@@ -526,6 +549,7 @@ impl App {
             KeyCode::Char('a') => self.toggle_autoswitch(),
             KeyCode::Char('f') => self.curve = Some(String::new()),
             KeyCode::Char('w') => self.write_ollama(),
+            KeyCode::Char('p') => self.optimize_ollama(),
             KeyCode::Char('r') => {
                 self.load_ollama();
                 self.refresh();
@@ -659,7 +683,7 @@ impl App {
             input,
         );
         frame.render_widget(
-            Paragraph::new("Tab pane  ↑↓ move  Enter apply  o Optimize  a Auto Switch  f fans  w write Ollama  r refresh  q quit")
+            Paragraph::new("Tab pane  ↑↓ move  Enter apply  o Optimize  a Autoswitch  f fans  w Ollama  p Z13 preset  r reload  q quit")
                 .style(Style::new().fg(DIM)),
             footer,
         );
@@ -709,6 +733,10 @@ mod tests {
         assert_eq!(next_value(Some("1"), &["1", "2"]).as_deref(), Some("2"));
         assert_eq!(next_value(Some("2"), &["1", "2"]), None);
         assert_eq!(next_value(Some("7"), &["1", "2"]).as_deref(), Some("1"));
+        assert_eq!(OLLAMA_Z13.len(), OLLAMA_OPTIONS.len());
+        for (value, (_, _, offered)) in OLLAMA_Z13.iter().zip(OLLAMA_OPTIONS) {
+            assert!(value.is_none_or(|v| offered.contains(&v)));
+        }
         let text = ollama_dropin(&values);
         assert!(text.contains("[Service]\nEnvironment=\"OLLAMA_KEEP_ALIVE=2h\"\n"));
         assert!(text.contains("UnsetEnvironment=OLLAMA_MAX_LOADED_MODELS\n"));

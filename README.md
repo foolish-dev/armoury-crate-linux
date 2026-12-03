@@ -35,6 +35,10 @@ commit `39c614e`.
   the `ollama` service, which unloads any loaded model. That step asks for
   authorisation through polkit. The file sorts last, so it overrides other
   drop-ins for those six settings; delete it to get them back.
+  `p` applies the Flow Z13 preset in one step: keep-alive 2h, one loaded model,
+  one parallel request, flash attention on, q8_0 KV cache, context length left
+  to the model. It writes and restarts straight away, after the same
+  authorisation, and does nothing if the service already has those values.
 - **Fan curve** (`f`): type eight `temp:percent` pairs; an empty line hands the
   fans back to the firmware.
 
@@ -63,6 +67,7 @@ install -Dm644 assets/rog.png ~/.local/share/icons/hicolor/512x512/apps/armoury-
 | `a` | Auto Switch on or off |
 | `f` | type a fan curve |
 | `w` | write the staged Ollama options and restart Ollama |
+| `p` | apply the Flow Z13 Ollama preset |
 | `r` | refresh |
 | `q` | quit |
 
