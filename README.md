@@ -26,7 +26,8 @@ commit `39c614e`.
   is closed. Its AC and battery targets are set with `z13ctl autoswitch`.
 - **Battery limit**: 60, 80 or 100%.
 - **Lighting**: a colour for the keyboard and for the lightbar, keyboard
-  brightness, and the static, rainbow, breathe and cycle effects.
+  brightness, and the static, rainbow, breathe and cycle effects for each of
+  the two. An effect uses the colour highlighted in that zone's colour pane.
 - **Ollama**: six server settings for running local models on this machine:
   keep-alive, loaded models, parallel requests, context length, flash attention
   and KV cache type. `Enter` steps an option through its values and back to

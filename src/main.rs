@@ -273,6 +273,7 @@ const LIGHTBAR: usize = 3;
 const BRIGHTNESS: usize = 4;
 const EFFECT: usize = 5;
 const OLLAMA: usize = 6;
+const LIGHTBAR_EFFECT: usize = 7;
 
 struct App {
     panes: Vec<Pane>,
@@ -313,6 +314,7 @@ impl App {
                 Pane::new("Keyboard brightness", strs(&LEVELS)),
                 Pane::new("Keyboard effect", strs(&EFFECTS)),
                 Pane::new("Ollama", Vec::new()),
+                Pane::new("Lightbar effect", strs(&EFFECTS)),
             ],
             focus: PERFORMANCE,
             status: Vec::new(),
@@ -496,9 +498,20 @@ impl App {
                 let result = z13ctl(&["--device", "keyboard", "brightness", LEVELS[i]]);
                 self.report(&format!("Keyboard brightness {}", LEVELS[i]), result);
             }
-            EFFECT => {
-                let result = z13ctl(&["--device", "keyboard", "apply", "--mode", EFFECTS[i]]);
-                self.report(&format!("Keyboard effect {}", EFFECTS[i]), result);
+            EFFECT | LIGHTBAR_EFFECT => {
+                let (zone, colours) = if self.focus == EFFECT {
+                    ("keyboard", KEYBOARD)
+                } else {
+                    ("lightbar", LIGHTBAR)
+                };
+                // The effect keeps the colour highlighted in the zone's colour
+                // pane; without one z13ctl would fall back to red.
+                let mut args = vec!["--device", zone, "apply", "--mode", EFFECTS[i]];
+                if let Some((_, hex)) = COLOURS.get(self.panes[colours].selected()) {
+                    args.extend(["--color", hex]);
+                }
+                let result = z13ctl(&args);
+                self.report(&format!("{zone} effect {}", EFFECTS[i]), result);
             }
             OLLAMA => {
                 let (label, _, offered) = OLLAMA_OPTIONS[i];
@@ -618,8 +631,9 @@ impl App {
             Constraint::Percentage(33),
         ])
         .areas(body);
-        let [limit, brightness, effect] = Layout::vertical([
+        let [limit, brightness, effect, bar_effect] = Layout::vertical([
             Constraint::Length(5),
+            Constraint::Length(6),
             Constraint::Length(6),
             Constraint::Min(6),
         ])
@@ -628,7 +642,9 @@ impl App {
             Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(right);
         let [left, ollama] =
             Layout::vertical([Constraint::Length(10), Constraint::Min(8)]).areas(left);
-        let areas: [Rect; 7] = [left, limit, keyboard, lightbar, brightness, effect, ollama];
+        let areas: [Rect; 8] = [
+            left, limit, keyboard, lightbar, brightness, effect, ollama, bar_effect,
+        ];
         let active = self.profile;
         for (i, pane) in self.panes.iter_mut().enumerate() {
             let focused = i == self.focus;
