@@ -16,7 +16,7 @@ cargo install --path "$src" --locked
 
 bin=${CARGO_HOME:-$HOME/.cargo}/bin/armoury-crate
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-install -Dm644 "$src/assets/rog.png" "$data/icons/hicolor/512x512/apps/armoury-crate.png"
+install -Dm644 "$src/assets/logo.png" "$data/icons/hicolor/512x512/apps/armoury-crate.png"
 # Launchers often lack cargo's bin directory on PATH, so point at the binary.
 sed "s|^Exec=.*|Exec=$bin|" "$src/armoury-crate.desktop" |
     install -Dm644 /dev/stdin "$data/applications/armoury-crate.desktop"

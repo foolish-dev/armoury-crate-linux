@@ -111,6 +111,6 @@ A window rule on the `armoury-crate` class makes it a floating panel.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The licence covers the code. The ROG logo in
-`assets/rog.png` and the names "ROG" and "Armoury Crate" are trademarks of
-ASUSTeK Computer Inc. and are not licensed by this repository.
+MIT, see [LICENSE](LICENSE). The app icon in `assets/logo.png` is original art
+and covered by the same licence. The names "ROG" and "Armoury Crate" are
+trademarks of ASUSTeK Computer Inc. and are not licensed by this repository.
